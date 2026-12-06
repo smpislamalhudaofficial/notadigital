@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#101b2d">
+  <meta name="description" content="Aplikasi nota digital untuk membuat, menyimpan, dan mencari transaksi usaha.">
+  <title>Nota Digital — Workspace Transaksi</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html-to-image/1.11.11/html-to-image.min.js" defer></script>
+  <script src="config.js"></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="#dashboard" aria-label="Nota Digital dashboard" data-go="dashboard">
+      <span class="brand-mark">N<span>.</span></span>
+      <span class="brand-copy"><strong>nota<span>digital</span></strong><small>BUSINESS WORKSPACE</small></span>
+    </a>
+    <div class="nav-label">WORKSPACE</div>
+    <nav class="main-nav" aria-label="Navigasi utama">
+      <button class="nav-item active" data-page="dashboard"><span class="nav-icon">▦</span><span>Dashboard</span></button>
+      <button class="nav-item" data-page="create"><span class="nav-icon">＋</span><span>Buat Nota</span></button>
+      <button class="nav-item" data-page="identity"><span class="nav-icon">◇</span><span>Identitas Usaha</span></button>
+      <button class="nav-item" data-page="history"><span class="nav-icon">◷</span><span>Riwayat</span></button>
+    </nav>
+    <div class="sidebar-bottom">
+      <div class="storage-card">
+        <span class="storage-dot" id="storageDot"></span>
+        <div><strong id="storageLabel">Menyiapkan aplikasi</strong><small id="storageSub">Memeriksa penyimpanan</small></div>
+      </div>
+      <div class="sidebar-foot">NOTA DIGITAL <span>v2.1</span></div>
+    </div>
+  </aside>
+
+  <main class="main-shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="top-eyebrow" id="pageEyebrow">OVERVIEW</div>
+        <h1 id="pageTitle">Dashboard</h1>
+      </div>
+      <div class="topbar-right">
+        <div class="today-chip"><span class="today-dot"></span><span id="todayLabel">Hari ini</span></div>
+        <button class="btn btn-primary top-create" data-go="create">＋ <span>Nota Baru</span></button>
+      </div>
+    </header>
+
+    <div id="globalNotice" class="global-notice hidden" role="status"></div>
+
+    <!-- DASHBOARD -->
+    <section class="page active" id="page-dashboard">
+      <div class="welcome-row">
+        <div><div class="eyebrow">RINGKASAN USAHA</div><h2>Selamat datang kembali.</h2><p>Pantau transaksi dan aktivitas usaha Anda dalam satu tempat.</p></div>
+        <button class="btn btn-dark" data-go="create">Buat transaksi <span>↗</span></button>
+      </div>
+      <div class="stats-grid">
+        <article class="stat-card stat-primary"><div class="stat-top"><span>Total omzet</span><span class="stat-icon">↗</span></div><strong id="statRevenue">Rp0</strong><small>Akumulasi seluruh transaksi</small></article>
+        <article class="stat-card"><div class="stat-top"><span>Jumlah transaksi</span><span class="stat-icon">▤</span></div><strong id="statCount">0</strong><small>Nota berhasil disimpan</small></article>
+        <article class="stat-card"><div class="stat-top"><span>Belum tertagih</span><span class="stat-icon">◷</span></div><strong id="statOutstanding">Rp0</strong><small>Sisa pembayaran pelanggan</small></article>
+        <article class="stat-card"><div class="stat-top"><span>Transaksi hari ini</span><span class="stat-icon">✦</span></div><strong id="statToday">0</strong><small>Nota pada tanggal hari ini</small></article>
+      </div>
+      <div class="dashboard-grid">
+        <article class="surface category-surface">
+          <div class="surface-head"><div><div class="eyebrow">ANALISIS</div><h3>Transaksi berdasarkan kategori</h3></div><span class="subtle-tag">Otomatis</span></div>
+          <div id="categoryBreakdown" class="category-breakdown"><div class="empty-inline">Belum ada transaksi untuk dianalisis.</div></div>
+        </article>
+        <article class="surface quick-surface">
+          <div class="eyebrow">AKSES CEPAT</div><h3>Mulai dari sini</h3>
+          <button class="quick-link" data-go="create"><span class="quick-symbol">＋</span><span><strong>Buat nota baru</strong><small>Catat transaksi pelanggan</small></span><b>→</b></button>
+          <button class="quick-link" data-go="identity"><span class="quick-symbol">◇</span><span><strong>Atur identitas usaha</strong><small>Logo, kontak, dan tanda tangan</small></span><b>→</b></button>
+          <button class="quick-link" data-go="history"><span class="quick-symbol">⌕</span><span><strong>Cari transaksi</strong><small>Temukan nota yang tersimpan</small></span><b>→</b></button>
+        </article>
+      </div>
+      <article class="surface recent-surface">
+        <div class="surface-head"><div><div class="eyebrow">AKTIVITAS TERBARU</div><h3>Transaksi terakhir</h3></div><button class="text-button" data-go="history">Lihat semua <span>→</span></button></div>
+        <div id="dashboardRecent" class="table-wrap"><div class="empty-state"><span class="empty-icon">▤</span><strong>Belum ada transaksi</strong><p>Nota yang Anda simpan akan muncul di sini.</p><button class="btn btn-primary" data-go="create">Buat nota pertama</button></div></div>
+      </article>
+    </section>
+
+    <!-- CREATE INVOICE -->
+    <section class="page" id="page-create">
+      <div class="page-intro"><div><div class="eyebrow">TRANSAKSI BARU</div><h2 id="createTitle">Buat nota digital</h2><p id="createSubtitle">Isi rincian transaksi. Pratinjau nota akan diperbarui secara otomatis.</p></div><button class="btn btn-outline" id="resetFormBtn">↻ Nota Baru</button></div>
+      <div id="formMessage" class="inline-message hidden" role="status"></div>
+      <div class="create-grid">
+        <div class="surface form-surface">
+          <div class="form-section">
+            <div class="form-section-head"><span class="step-no">01</span><div><h3>Informasi transaksi</h3><p>Nomor dan waktu nota dibuat otomatis.</p></div></div>
+            <div class="form-grid two-col">
+              <label>Nomor nota<input id="invoiceNo" readonly placeholder="Menunggu nomor nota"></label>
+              <label>Nama kasir<input id="cashier" placeholder="Nama kasir / petugas"></label>
+              <label>Tanggal<input id="dateText" readonly></label>
+              <label>Waktu<input id="timeText" readonly></label>
+            </div>
+          </div>
+          <div class="form-section">
+            <div class="form-section-head"><span class="step-no">02</span><div><h3>Informasi pelanggan</h3><p>Data pelanggan yang tercantum pada nota.</p></div></div>
+            <div class="form-grid two-col">
+              <label>Nama pelanggan<input id="customer" placeholder="Nama pelanggan" autocomplete="off"></label>
+              <label>Nomor WhatsApp<input id="phone" placeholder="08xxxxxxxxxx" inputmode="tel"></label>
+              <label class="full-span">Alamat pelanggan<textarea id="address" rows="2" placeholder="Alamat (opsional)"></textarea></label>
+            </div>
+          </div>
+          <div class="form-section">
+            <div class="form-section-head"><span class="step-no">03</span><div><h3>Rincian barang / jasa</h3><p>Kategori transaksi dideteksi otomatis dari nama item.</p></div></div>
+            <div class="category-detect-row"><span class="detect-pill"><span>✦</span> <span id="detectedCategory">Kategori: Lainnya</span></span><span class="detect-note">Bisa diubah manual</span></div>
+            <label class="category-select-label">Kategori transaksi<select id="categorySelect"><option value="auto">Deteksi otomatis</option><option>Belanja & Kebutuhan Rumah</option><option>Makanan & Minuman</option><option>Perdagangan</option><option>Jasa & Layanan</option><option>Pendidikan</option><option>Transportasi</option><option>Kesehatan</option><option>Lainnya</option></select></label>
+            <div class="item-table-head"><span>Nama barang / jasa</span><span>Qty</span><span>Harga satuan</span><span></span></div>
+            <div id="items" class="items-list"></div>
+            <button id="addItemBtn" class="add-item-btn">＋ Tambah barang / jasa</button>
+          </div>
+          <div class="form-section">
+            <div class="form-section-head"><span class="step-no">04</span><div><h3>Pembayaran</h3><p>Atur diskon, pajak, dan pembayaran pelanggan.</p></div></div>
+            <div class="form-grid two-col">
+              <label>Diskon (Rp)<input id="discount" type="number" min="0" value="0" inputmode="numeric"></label>
+              <label>Biaya tambahan (Rp)<input id="extra" type="number" min="0" value="0" inputmode="numeric"></label>
+              <label>Pajak (%)<input id="tax" type="number" min="0" step="0.01" value="0" inputmode="decimal"></label>
+              <label>Total dibayar (Rp)<input id="paid" type="number" min="0" value="0" inputmode="numeric"></label>
+              <label>Metode pembayaran<select id="paymentMethod"><option>Tunai</option><option>Transfer Bank</option><option>QRIS</option><option>Kartu Debit</option><option>E-Wallet</option><option>Lainnya</option></select></label>
+              <label>Catatan<input id="notes" placeholder="Catatan tambahan (opsional)"></label>
+            </div>
+          </div>
+          <div class="form-section last-section">
+            <div class="form-section-head"><span class="step-no">05</span><div><h3>Pengaturan kertas</h3><p>Pilih lebar kertas sesuai printer thermal Anda.</p></div></div>
+            <div class="form-grid two-col">
+              <label>Ukuran kertas<select id="paper"><option value="58">58 mm</option><option value="80" selected>80 mm</option><option value="85">85 mm</option><option value="custom">Custom</option></select></label>
+              <label id="customWrap" class="hidden">Lebar custom (mm)<input id="customWidth" type="number" min="40" max="200" value="80" inputmode="decimal"></label>
+            </div>
+          </div>
+          <div class="form-actions"><button id="saveBtn" class="btn btn-primary btn-large">Simpan transaksi <span>→</span></button><span class="form-footnote">Nomor nota tidak digunakan ulang.</span></div>
+        </div>
+
+        <aside class="preview-column">
+          <div class="preview-sticky">
+            <div class="preview-heading"><div><div class="eyebrow">LIVE PREVIEW</div><h3>Pratinjau nota</h3></div><span class="live-status"><i></i> LIVE</span></div>
+            <div id="receiptPreview" class="receipt-stage"></div>
+            <div class="preview-tools">
+              <button class="btn btn-outline" id="printBtn">Cetak</button>
+              <button class="btn btn-outline" id="pdfBtn">Simpan PDF</button>
+              <button class="btn btn-dark" id="jpgBtn">Unduh JPG</button>
+            </div>
+            <p class="preview-tip">Untuk PDF, pilih “Save as PDF” pada dialog cetak browser. Pastikan ukuran kertas printer sudah sesuai.</p>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- BUSINESS IDENTITY -->
+    <section class="page" id="page-identity">
+      <div class="page-intro"><div><div class="eyebrow">PENGATURAN USAHA</div><h2>Identitas usaha</h2><p>Informasi ini akan ditampilkan pada setiap nota yang Anda buat.</p></div></div>
+      <div id="identityMessage" class="inline-message hidden" role="status"></div>
+      <div class="identity-grid">
+        <div class="surface identity-main">
+          <div class="surface-head"><div><div class="eyebrow">PROFIL BISNIS</div><h3>Informasi utama</h3></div><span class="subtle-tag">Profil nota</span></div>
+          <div class="identity-fields">
+            <label>Nama usaha<input id="settingName" placeholder="Contoh: Toko Berkah Jaya"></label>
+            <label>Alamat usaha<textarea id="settingAddress" rows="3" placeholder="Alamat lengkap usaha"></textarea></label>
+            <label>Nomor telepon / WhatsApp<input id="settingPhone" placeholder="Nomor kontak usaha" inputmode="tel"></label>
+            <label>Pesan penutup nota<textarea id="settingFooter" rows="2" placeholder="Terima kasih telah berbelanja."></textarea></label>
+          </div>
+          <div class="identity-divider"></div>
+          <div class="surface-head asset-head"><div><div class="eyebrow">BRAND ASSET</div><h3>Logo usaha</h3><p>Unggah gambar dari perangkat, bukan URL.</p></div></div>
+          <div class="upload-row">
+            <div class="logo-preview" id="logoPreview"><span>LOGO</span></div>
+            <div class="upload-copy"><strong>Logo bisnis</strong><small>PNG atau JPG. Disarankan gambar persegi dengan latar transparan atau putih.</small><label class="file-button" for="logoUpload">Pilih gambar</label><input class="visually-hidden" id="logoUpload" type="file" accept="image/png,image/jpeg,image/webp"><button id="removeLogoBtn" class="link-danger hidden" type="button">Hapus logo</button></div>
+          </div>
+          <div class="identity-divider"></div>
+          <div class="surface-head asset-head"><div><div class="eyebrow">APPROVAL</div><h3>Tanda tangan</h3><p>Tanda tangan ini ditampilkan pada bagian bawah nota.</p></div></div>
+          <div class="signature-tabs"><button class="signature-tab active" data-sign-tab="draw">Gambar manual</button><button class="signature-tab" data-sign-tab="upload">Unggah tanda tangan</button></div>
+          <div id="signatureDrawPanel" class="signature-panel">
+            <div class="signature-canvas-wrap"><canvas id="signatureCanvas" width="900" height="260" aria-label="Area untuk menggambar tanda tangan"></canvas><span class="canvas-hint" id="canvasHint">Gambar tanda tangan di area ini</span></div>
+            <div class="signature-actions"><span class="hint-text">Gunakan mouse, stylus, atau jari pada layar sentuh.</span><button id="clearSignatureBtn" class="text-button" type="button">Bersihkan</button></div>
+          </div>
+          <div id="signatureUploadPanel" class="signature-panel hidden">
+            <div class="signature-upload-preview" id="signaturePreview"><span>Belum ada tanda tangan</span></div>
+            <label class="file-button" for="signatureUpload">Pilih file tanda tangan</label><input class="visually-hidden" id="signatureUpload" type="file" accept="image/png,image/jpeg,image/webp"><button id="removeSignatureBtn" class="link-danger hidden" type="button">Hapus tanda tangan</button>
+          </div>
+          <div class="identity-save-row"><span class="hint-text">Perubahan akan tersimpan untuk nota berikutnya.</span><button id="saveIdentityBtn" class="btn btn-primary">Simpan identitas <span>→</span></button></div>
+        </div>
+        <aside class="surface identity-side">
+          <div class="eyebrow">PREVIEW IDENTITAS</div><h3>Contoh tampilan</h3>
+          <div class="identity-mini-receipt" id="identityMiniReceipt"></div>
+          <p class="preview-tip">Logo dan tanda tangan yang diunggah akan tersimpan bersama pengaturan usaha ketika backend Google Sheets sudah terhubung.</p>
+        </aside>
+      </div>
+    </section>
+
+    <!-- HISTORY -->
+    <section class="page" id="page-history">
+      <div class="page-intro"><div><div class="eyebrow">ARSIP TRANSAKSI</div><h2>Riwayat nota</h2><p>Cari nota berdasarkan nomor, pelanggan, barang, kategori, kasir, atau catatan. Gunakan tombol Edit untuk memperbarui nota yang sudah tersimpan.</p></div><button class="btn btn-primary" data-go="create">＋ Buat nota</button></div>
+      <div class="surface history-surface">
+        <div class="history-toolbar">
+          <div class="search-box"><span>⌕</span><input id="historySearch" type="search" placeholder="Cari teks apa saja…" autocomplete="off"><kbd>⌘ K</kbd></div>
+          <select id="historyCategory" aria-label="Filter kategori"><option value="">Semua kategori</option><option>Belanja & Kebutuhan Rumah</option><option>Makanan & Minuman</option><option>Perdagangan</option><option>Jasa & Layanan</option><option>Pendidikan</option><option>Transportasi</option><option>Kesehatan</option><option>Lainnya</option></select>
+          <select id="historyStatus" aria-label="Filter status"><option value="">Semua status</option><option>Lunas</option><option>Dibayar Sebagian</option><option>Belum Dibayar</option></select>
+        </div>
+        <div class="history-meta"><span id="historyCount">0 transaksi</span><span>Pencarian mencakup seluruh teks nota</span></div>
+        <div id="historyResults" class="table-wrap"><div class="empty-state"><span class="empty-icon">⌕</span><strong>Belum ada riwayat nota</strong><p>Transaksi yang sudah disimpan akan muncul di sini.</p></div></div>
+      </div>
+    </section>
+  </main>
+
+  <div id="detailModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-backdrop" data-close-modal></div>
+    <div class="modal-card"><div class="modal-head"><div><div class="eyebrow">DETAIL TRANSAKSI</div><h3 id="modalTitle">Nota</h3></div><button class="modal-close" data-close-modal aria-label="Tutup">×</button></div><div id="modalReceipt" class="modal-receipt"></div><div class="modal-actions"><button id="modalEditBtn" class="btn btn-primary">Edit nota</button><button id="modalPrintBtn" class="btn btn-outline">Cetak nota</button><button id="modalJpgBtn" class="btn btn-dark">Unduh JPG</button></div></div>
+  </div>
+  <div id="printArea" aria-hidden="true"></div>
+  <div id="toast" class="toast" aria-live="polite"></div>
+  <iframe id="gasBridge" title="Koneksi ke Google Apps Script" class="bridge-frame"></iframe>
+</body>
+</html>
