@@ -18,6 +18,7 @@
     bridgeApiVersion: 0, iframeLoaded: false, bridgePort: null, bridgeNonce: "",
     pending: new Map(), requestSeq: 0, reservation: null, savedTx: null,
     items: [], transactions: [], settings: {...DEFAULT_SETTINGS}, editingTx: null,
+    syncBusy: false, lastSyncAt: null, pendingCloudTransactions: new Map(), reconnectBusy: false,
     signatureMode: "draw", signatureHasInk: false, activeModalTx: null
   };
 
@@ -99,7 +100,11 @@
       const id = `req-${++state.requestSeq}-${Date.now()}`;
       const timeout = setTimeout(() => {
         state.pending.delete(id);
-        reject(new Error(`Server tidak membalas operasi ${action}. Periksa eksekusi Apps Script dan akses Spreadsheet.`));
+        if (state.bridgePort) {
+          state.bridgeFailure = `Bridge timeout pada operasi ${action}. Aplikasi akan menyambung ulang otomatis.`;
+          state.bridgeReady = false;
+        }
+        reject(new Error(`Server tidak membalas operasi ${action}. Aplikasi akan mencoba menyambung ulang otomatis.`));
       }, window.NOTA_CONFIG?.BRIDGE_TIMEOUT_MS || 20000);
       state.pending.set(id, {resolve, reject, timeout});
       try {
@@ -123,7 +128,8 @@
     state.bridgePort = event.ports[0];
     state.bridgePort.onmessage = messageEvent => resolveBridgeResponse(messageEvent.data);
     state.bridgePort.onmessageerror = () => {
-      state.bridgeFailure = "Kanal komunikasi Bridge terputus. Muat ulang aplikasi.";
+      state.bridgeFailure = "Kanal komunikasi Bridge terputus. Aplikasi akan menyambung ulang otomatis.";
+      state.bridgeReady = false;
     };
     if (state.bridgePort.start) state.bridgePort.start();
     state.bridgeOrigin = event.origin;
@@ -132,17 +138,42 @@
   });
 
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-  async function waitForBridge() {
+  async function waitForBridge(timeoutMs=16000) {
     const started = Date.now();
-    const timeoutMs = 20000;
     while (!state.bridgeReady && Date.now() - started < timeoutMs) {
       if (state.bridgeFailure) throw new Error(state.bridgeFailure);
-      await delay(200);
+      await delay(150);
     }
     if (state.bridgeFailure) throw new Error(state.bridgeFailure);
-    if (!state.bridgeReady) {
-      throw new Error("Kanal Bridge belum terbentuk setelah 20 detik. Periksa deployment Web App, ALLOWED_ORIGIN, dan apakah halaman /exec dapat dimuat di dalam frame.");
+    if (!state.bridgeReady) throw new Error("Bridge belum membalas handshake. Aplikasi akan mencoba menyambung kembali secara otomatis.");
+  }
+
+  async function connectBridgeOnce() {
+    const frame = $("gasBridge");
+    state.bridgeReady = false; state.bridgeOrigin = ""; state.bridgeFailure = ""; state.bridgeApiVersion = 0;
+    if (state.bridgePort) { try { state.bridgePort.close(); } catch (_) {} state.bridgePort = null; }
+    state.bridgeNonce = makeNonce();
+    const bridgeUrl = new URL(window.NOTA_CONFIG.APPS_SCRIPT_URL);
+    bridgeUrl.searchParams.set("bridgeNonce", state.bridgeNonce);
+    bridgeUrl.searchParams.set("_nd", String(Date.now()));
+    const loadPromise = new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (fn, value) => { if (settled) return; settled = true; clearTimeout(timer); frame.removeEventListener("load", onLoad); fn(value); };
+      const onLoad = () => { state.iframeLoaded = true; finish(resolve); };
+      const timer = setTimeout(() => finish(reject, new Error("Web App tidak selesai dimuat. Periksa deployment Apps Script.")), 16000);
+      frame.addEventListener("load", onLoad, {once:true});
+      frame.src = bridgeUrl.toString();
+    });
+    await loadPromise;
+    await waitForBridge(16000);
+    if (state.bridgeApiVersion !== Number(window.NOTA_CONFIG?.API_VERSION || 4)) {
+      throw new Error(`Versi Bridge tidak cocok. Frontend meminta API ${window.NOTA_CONFIG?.API_VERSION || 4}, server menjawab API ${state.bridgeApiVersion || "tidak diketahui"}.`);
     }
+    const health = await bridgeCall("ping");
+    if (!health || Number(health.apiVersion) !== Number(window.NOTA_CONFIG?.API_VERSION || 4)) {
+      throw new Error("Backend dan frontend belum memakai versi API yang sama. Perbarui Code.gs dan deploy New version.");
+    }
+    return health;
   }
 
   async function initStorage() {
@@ -150,47 +181,44 @@
     if (!isConfigured()) {
       state.mode = "local";
       setStorageStatus("Penyimpanan lokal", "Data tersimpan di perangkat ini", false);
-      setNotice("<strong>Mode lokal aktif.</strong> Aplikasi dapat dicoba, tetapi data hanya tersimpan pada browser ini. Untuk sinkronisasi lintas perangkat, isi URL Web App Apps Script pada config.js.");
+      setNotice("<strong>Mode lokal aktif.</strong> URL Web App belum dikonfigurasi.");
       return;
     }
-    const frame = $("gasBridge");
-    state.bridgeReady = false; state.bridgeOrigin = ""; state.bridgeFailure = ""; state.bridgeApiVersion = 0;
-    state.bridgeNonce = makeNonce();
-    if (state.bridgePort) { try { state.bridgePort.close(); } catch (_) {} state.bridgePort = null; }
-    const loadPromise = new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("Halaman Web App tidak selesai dimuat dalam 20 detik. Pastikan URL /exec aktif dan deployment dapat diakses.")), 20000);
-      frame.addEventListener("load", () => { clearTimeout(timer); state.iframeLoaded = true; resolve(); }, {once:true});
-    });
-    const bridgeUrl = new URL(window.NOTA_CONFIG.APPS_SCRIPT_URL);
-    bridgeUrl.searchParams.set("bridgeNonce", state.bridgeNonce);
-    frame.src = bridgeUrl.toString();
-    try {
-      await loadPromise;
-      await waitForBridge();
-      if (state.bridgeApiVersion !== Number(window.NOTA_CONFIG?.API_VERSION || 3)) {
-        throw new Error(`Versi Bridge tidak cocok. Frontend meminta API ${window.NOTA_CONFIG?.API_VERSION || 3}, server menjawab API ${state.bridgeApiVersion || "tidak diketahui"}.`);
+    setStorageStatus("Menghubungkan…", "Menghubungkan otomatis ke Google Sheets", false);
+    setNotice("");
+    let lastError = null;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        const health = await connectBridgeOnce();
+        state.mode = "cloud";
+        setStorageStatus("Google Sheets aktif", `Terhubung · ${health.spreadsheetName || "Database cloud"}`, true);
+        // Kegagalan membaca salah satu bagian tidak boleh mengubah koneksi yang sudah aktif menjadi mode lokal.
+        try {
+          const settings = await bridgeCall("getSettings");
+          state.settings = {...DEFAULT_SETTINGS, ...(settings || {})};
+        } catch (error) {
+          console.warn("Gagal membaca identitas usaha:", error);
+        }
+        try {
+          await refreshTransactions({silent:true});
+          setNotice("");
+        } catch (error) {
+          setStorageStatus("Google Sheets aktif", "Terhubung · sinkronisasi data akan dicoba ulang otomatis", true);
+          setNotice(`<strong>Database terhubung, tetapi pembacaan riwayat tertunda.</strong> ${escapeHtml(error.message)} Aplikasi akan mencoba lagi otomatis.`);
+        }
+        return;
+      } catch (error) {
+        lastError = error;
+        state.mode = "local";
+        state.bridgeReady = false;
+        if (state.bridgePort) { try { state.bridgePort.close(); } catch (_) {} state.bridgePort = null; }
+        if (attempt < 3) await delay(attempt * 900);
       }
-      const health = await bridgeCall("ping");
-      if (!health || Number(health.apiVersion) !== 3) {
-        throw new Error("Backend Apps Script belum menggunakan API v3. Ganti seluruh Code.gs dengan file v3.1 dan deploy sebagai New version.");
-      }
-      const [settings, transactions] = await Promise.all([
-        bridgeCall("getSettings"),
-        bridgeCall("getTransactions", {limit:500})
-      ]);
-      state.mode = "cloud";
-      state.settings = {...DEFAULT_SETTINGS, ...(settings || {})};
-      state.transactions = hydrateTransactions(transactions);
-      setStorageStatus("Google Sheets aktif", `Terhubung · ${health.spreadsheetName || "Database cloud"}`, true);
-      setNotice("");
-    } catch (error) {
-      state.mode = "local";
-      state.bridgeReady = false;
-      if (state.bridgePort) { try { state.bridgePort.close(); } catch (_) {} state.bridgePort = null; }
-      setStorageStatus("Mode lokal sementara", "Backend belum terhubung", false);
-      const url = escapeHtml(window.NOTA_CONFIG.APPS_SCRIPT_URL);
-      setNotice(`<strong>Google Sheets belum terhubung.</strong> ${escapeHtml(error.message)} <br><a href="${url}" target="_blank" rel="noopener">Buka URL Web App untuk memeriksa halaman Bridge</a>. Setelah memperbaiki Apps Script, muat ulang halaman dengan Ctrl + Shift + R.`);
     }
+    state.mode = "local";
+    setStorageStatus("Mode lokal sementara", "Koneksi cloud belum berhasil", false);
+    const url = escapeHtml(window.NOTA_CONFIG.APPS_SCRIPT_URL);
+    setNotice(`<strong>Google Sheets belum terhubung.</strong> ${escapeHtml(lastError?.message || "Koneksi gagal")}. Aplikasi sudah mencoba menyambung 3 kali. <a href="${url}" target="_blank" rel="noopener">Periksa Web App</a>. Muat ulang halaman setelah memperbaiki konfigurasi.`);
   }
 
   function detectCategory(items, notes="") {
@@ -332,14 +360,48 @@
     $("paymentMethod").value = "Tunai"; $("categorySelect").value = "auto"; $("paper").value = "80"; $("customWidth").value = 80;
     $("customWrap").classList.add("hidden"); rebuildItems(); newReservation();
   }
+  function upsertTransaction(tx, previousId="") {
+    const id = String(tx.transaction_id || "");
+    const oldId = String(previousId || "");
+    const next = (state.transactions || []).filter(existing => {
+      const existingId = String(existing.transaction_id || "");
+      return existingId !== id && (!oldId || existingId !== oldId);
+    });
+    next.unshift(tx);
+    state.transactions = next;
+    if (state.mode === "cloud" && id) state.pendingCloudTransactions.set(id, tx);
+    if (state.mode === "local") writeLocal();
+    renderDashboard(); renderHistory();
+  }
+
+  function formDataToTransaction(data, result, existing=null) {
+    return {
+      ...existing, ...data,
+      transaction_id: result?.transaction_id || existing?.transaction_id || `local-tx-${Date.now()}`,
+      nomor_nota: existing?.nomor_nota || result?.nomor_nota || data.nomor_nota,
+      tanggal: existing?.tanggal || result?.tanggal || data.tanggal,
+      waktu: existing?.waktu || result?.waktu || data.waktu,
+      timestamp: existing?.timestamp || result?.timestamp || new Date().toISOString(),
+      total_dibayar: number(data.paid), sisa_pembayaran: number(data.remaining),
+      status_pembayaran: data.status || "Belum Dibayar",
+      diskon: number(data.discount), biaya_tambahan: number(data.extra), pajak: number(data.tax),
+      status_transaksi: existing?.status_transaksi || "AKTIF",
+      items: Array.isArray(data.items) ? data.items : []
+    };
+  }
+
   async function saveTransaction() {
     const editing = state.editingTx;
     if (!editing && state.savedTx) { toast("Transaksi ini sudah tersimpan."); return; }
-    if (!editing && !state.reservation) { showMessage("formMessage", "Nomor nota belum tersedia. Muat ulang atau periksa koneksi.", "error"); return; }
+    if (!editing && !state.reservation) { showMessage("formMessage", "Nomor nota belum tersedia. Tunggu koneksi dan coba nota baru.", "error"); return; }
     if (!$("customer").value.trim()) { showMessage("formMessage", "Nama pelanggan wajib diisi.", "error"); $("customer").focus(); return; }
     if (!state.items.some(item => String(item.name || "").trim())) { showMessage("formMessage", "Tambahkan minimal satu barang atau jasa.", "error"); return; }
     const data = currentFormData();
     if (data.total < 0 || data.paid < 0) { showMessage("formMessage", "Nilai transaksi tidak valid.", "error"); return; }
+    if (state.mode === "cloud" && !state.bridgeReady) {
+      showMessage("formMessage", "Koneksi Google Sheets terputus. Tunggu aplikasi menyambung kembali sebelum menyimpan.", "error");
+      return;
+    }
     const payload = {
       transaction_id: editing?.transaction_id || "",
       reservation_id: state.reservation?.reservation_id || "", nomor_nota: data.nomor_nota,
@@ -352,49 +414,38 @@
     $("saveBtn").disabled = true;
     $("saveBtn").textContent = editing ? "Menyimpan perubahan…" : "Menyimpan…";
     try {
-      if (editing) {
-        if (state.mode === "cloud") {
-          await bridgeCall("updateTransaction", payload);
-        }
-        const saved = {
-          ...editing, ...data, transaction_id:editing.transaction_id,
-          tanggal:editing.tanggal, waktu:editing.waktu, timestamp:editing.timestamp,
-          updated_at:new Date().toISOString(), status_transaksi:editing.status_transaksi || "AKTIF"
-        };
-        if (state.mode === "local") {
-          const index = state.transactions.findIndex(tx => String(tx.transaction_id) === String(editing.transaction_id));
-          if (index < 0) throw new Error("Nota yang akan diedit tidak ditemukan di penyimpanan lokal.");
-          state.transactions[index] = saved; writeLocal();
-        } else {
-          await refreshTransactions();
-        }
-        state.editingTx = null; state.savedTx = saved;
-        $("resetFormBtn").textContent = "↻ Nota Baru";
-        $("createTitle").textContent = "Buat nota digital"; $("createSubtitle").textContent = "Isi rincian transaksi. Pratinjau nota akan diperbarui secara otomatis.";
-        $("saveBtn").textContent = "Transaksi tersimpan ✓";
-        renderDashboard(); renderHistory(); navigate("history");
-        toast(`Nota ${saved.nomor_nota} berhasil diperbarui.`);
-        return;
-      }
-
-      let result;
+      let result = null;
       if (state.mode === "cloud") {
-        result = await bridgeCall("saveTransaction", payload);
-      } else {
+        result = await bridgeCall(editing ? "updateTransaction" : "saveTransaction", payload);
+      } else if (!editing) {
         result = {transaction_id:`local-tx-${Date.now()}`, nomor_nota:data.nomor_nota, tanggal:data.tanggal, waktu:data.waktu, timestamp:new Date().toISOString()};
       }
-      const saved = {
-        ...data, transaction_id:result.transaction_id, nomor_nota:result.nomor_nota,
-        tanggal:result.tanggal || data.tanggal, waktu:result.waktu || data.waktu,
-        timestamp:result.timestamp || new Date().toISOString(), status_transaksi:"AKTIF"
-      };
+
+      const saved = formDataToTransaction(data, result, editing);
       state.savedTx = saved;
-      if (state.mode === "local") { state.transactions.unshift(saved); writeLocal(); }
-      else { await refreshTransactions(); }
-      $("dateText").value = saved.tanggal; $("timeText").value = `${saved.waktu} WIB`;
-      $("saveBtn").textContent = "Transaksi tersimpan ✓";
-      showMessage("formMessage", `Transaksi ${saved.nomor_nota} berhasil disimpan.`, "ok");
-      renderForm(); renderDashboard(); renderHistory(); toast("Transaksi berhasil disimpan.");
+      if (editing) state.editingTx = null;
+      // Tampilkan hasil simpan segera setelah server mengonfirmasi. Jangan gagalkan UI
+      // hanya karena permintaan baca ulang (getTransactions) terlambat atau gagal.
+      upsertTransaction(saved, editing?.transaction_id || "");
+      $("dateText").value = saved.tanggal;
+      $("timeText").value = `${saved.waktu} WIB`;
+      $("resetFormBtn").textContent = "↻ Nota Baru";
+      $("createTitle").textContent = "Buat nota digital";
+      $("createSubtitle").textContent = "Isi rincian transaksi. Pratinjau nota akan diperbarui secara otomatis.";
+      $("saveBtn").textContent = editing ? "Perubahan tersimpan ✓" : "Transaksi tersimpan ✓";
+      showMessage("formMessage", `${editing ? "Perubahan nota" : "Transaksi"} ${saved.nomor_nota} berhasil disimpan${state.mode === "cloud" ? " ke Google Sheets" : " di perangkat ini"}.`, "ok");
+      renderForm();
+      if (editing) navigate("history");
+      toast(editing ? "Nota berhasil diperbarui." : "Transaksi berhasil disimpan.");
+
+      if (state.mode === "cloud") {
+        try {
+          await refreshTransactions({silent:true});
+          setNotice("");
+        } catch (syncError) {
+          showMessage("formMessage", `Transaksi sudah tersimpan di Google Sheets dan ditampilkan di aplikasi. Sinkronisasi daftar akan dicoba ulang otomatis. Detail: ${syncError.message}`, "ok");
+        }
+      }
     } catch (error) {
       showMessage("formMessage", `${editing ? "Gagal memperbarui nota" : "Gagal menyimpan transaksi"}: ${error.message}`, "error");
       $("saveBtn").innerHTML = editing ? 'Simpan perubahan <span>→</span>' : 'Simpan transaksi <span>→</span>';
@@ -402,16 +453,98 @@
   }
 
   function hydrateTransactions(list) {
-    return (Array.isArray(list) ? list : []).map(tx => {
+    if (!Array.isArray(list)) throw new Error("Respons getTransactions bukan berupa daftar transaksi. Perbarui backend Code.gs.");
+    return list.map(tx => {
       let items = tx.items;
       if (typeof items === "string") { try { items = JSON.parse(items); } catch (_) { items = []; } }
       const automatic = tx.kategori_otomatis || detectCategory(items || [], tx.catatan || "");
-      return {...tx, items:Array.isArray(items) ? items : [], kategori:tx.kategori || automatic, kategori_otomatis:automatic};
-    });
+      const paid = number(tx.total_dibayar ?? tx.paid);
+      const remaining = number(tx.sisa_pembayaran ?? tx.remaining);
+      return {
+        ...tx,
+        transaction_id:String(tx.transaction_id || (tx.nomor_nota ? `legacy:${tx.nomor_nota}` : "")),
+        items:Array.isArray(items) ? items : [],
+        total:number(tx.total), total_dibayar:paid, paid,
+        sisa_pembayaran:remaining, remaining,
+        status_pembayaran:tx.status_pembayaran || tx.status || (paid <= 0 ? "Belum Dibayar" : remaining > 0 ? "Dibayar Sebagian" : "Lunas"),
+        kategori:tx.kategori || automatic, kategori_otomatis:automatic
+      };
+    }).filter(tx => tx.transaction_id);
   }
-  async function refreshTransactions() {
-    if (state.mode === "cloud") state.transactions = hydrateTransactions(await bridgeCall("getTransactions", {limit:500}));
-    renderDashboard(); renderHistory();
+
+  async function refreshTransactions(options={}) {
+    if (state.mode !== "cloud") return state.transactions;
+    if (state.syncBusy) return state.transactions;
+    state.syncBusy = true;
+    const syncButton = $("syncNowBtn");
+    if (syncButton) { syncButton.disabled = true; syncButton.textContent = "Menyinkronkan…"; }
+    try {
+      let response, lastError;
+      for (let attempt=1; attempt<=3; attempt++) {
+        try { response = await bridgeCall("getTransactions", {limit:500}); break; }
+        catch (error) { lastError = error; if (attempt < 3) await delay(attempt * 700); }
+      }
+      if (!Array.isArray(response)) throw lastError || new Error("Server tidak mengembalikan daftar transaksi.");
+      let remote = hydrateTransactions(response);
+      const remoteIds = new Set(remote.map(tx => String(tx.transaction_id)));
+      for (const [id, pendingTx] of state.pendingCloudTransactions.entries()) {
+        if (remoteIds.has(String(id))) state.pendingCloudTransactions.delete(id);
+        else remote.unshift(pendingTx);
+      }
+      const unique = new Map();
+      remote.forEach(tx => { if (!unique.has(String(tx.transaction_id))) unique.set(String(tx.transaction_id), tx); });
+      state.transactions = Array.from(unique.values()).sort((a,b) => String(b.timestamp || "").localeCompare(String(a.timestamp || "")));
+      state.lastSyncAt = new Date();
+      renderDashboard(); renderHistory();
+      setStorageStatus("Google Sheets aktif", `Sinkronisasi terakhir ${state.lastSyncAt.toLocaleTimeString("id-ID", {hour:"2-digit",minute:"2-digit"})}`, true);
+      const syncText = $("syncStatusText"); if (syncText) syncText.textContent = `Tersinkron otomatis · ${state.lastSyncAt.toLocaleTimeString("id-ID", {hour:"2-digit",minute:"2-digit"})}`;
+      if (!options.keepNotice) setNotice("");
+      return state.transactions;
+    } catch (error) {
+      setStorageStatus("Google Sheets aktif", "Koneksi aktif · pembaruan data tertunda", true);
+      const syncText = $("syncStatusText"); if (syncText) syncText.textContent = "Sinkronisasi tertunda · akan dicoba ulang";
+      if (!options.silent) setNotice(`<strong>Google Sheets terhubung, tetapi riwayat belum dapat diperbarui.</strong> ${escapeHtml(error.message)}. Data yang sudah tersimpan tetap ditampilkan; aplikasi akan mencoba lagi otomatis.`);
+      throw error;
+    } finally {
+      state.syncBusy = false;
+      if (syncButton) { syncButton.disabled = false; syncButton.textContent = "↻ Sinkronkan"; }
+    }
+  }
+
+  async function attemptAutoReconnect() {
+    if ((state.mode === "cloud" && state.bridgeReady) || !isConfigured() || state.reconnectBusy || document.visibilityState !== "visible") return;
+    state.reconnectBusy = true;
+    try {
+      const health = await connectBridgeOnce();
+      state.mode = "cloud";
+      setStorageStatus("Google Sheets aktif", `Terhubung · ${health.spreadsheetName || "Database cloud"}`, true);
+      try {
+        const settings = await bridgeCall("getSettings");
+        state.settings = {...DEFAULT_SETTINGS, ...(settings || {})};
+        loadIdentityForm();
+      } catch (error) { console.warn("Identitas usaha belum tersinkron:", error); }
+      try { await refreshTransactions({silent:true}); }
+      catch (error) { console.warn("Riwayat cloud belum tersinkron:", error); }
+      // Ganti nomor nota lokal dengan reservasi cloud untuk transaksi berikutnya,
+      // tanpa menghapus data yang sedang diketik pada formulir.
+      await newReservation();
+      setNotice("");
+      toast("Koneksi Google Sheets pulih dan sinkronisasi otomatis aktif.");
+    } catch (error) {
+      console.warn("Percobaan sambung ulang otomatis belum berhasil:", error);
+    } finally { state.reconnectBusy = false; }
+  }
+
+  function scheduleAutoSync() {
+    if (document.visibilityState !== "visible") return;
+    if (state.mode === "cloud" && state.bridgeReady) {
+      refreshTransactions({silent:true}).catch(error => {
+        console.warn("Sinkronisasi otomatis tertunda:", error);
+        if (!state.bridgeReady) attemptAutoReconnect();
+      });
+    } else {
+      attemptAutoReconnect();
+    }
   }
 
   function statusClass(status) {
@@ -509,10 +642,80 @@
     } catch (error) { toast(`Gagal membuat JPG: ${error.message}`); }
     finally { holder.remove(); }
   }
-  function printData(data) {
-    const width = Math.max(40, Math.min(200, number(data.ukuran_nota) || 80));
-    $("printArea").innerHTML = buildReceiptHTML({...data, settings:data.settings || state.settings});
-    $("printArea").style.setProperty("--paper-width", `${width}mm`);
+  function receiptWidthMm(data) {
+    return Math.max(40, Math.min(200, number(data.ukuran_nota) || 80));
+  }
+  function safeFileName(value) {
+    return String(value || "nota").replace(/[\\/:*?"<>|]+/g, "-").trim() || "nota";
+  }
+  async function waitForReceiptAssets(node) {
+    if (document.fonts && document.fonts.ready) await document.fonts.ready;
+    const images = Array.from(node.querySelectorAll("img"));
+    await Promise.all(images.map(img => {
+      if (img.decode) return img.decode().catch(() => undefined);
+      if (img.complete) return Promise.resolve();
+      return new Promise(resolve => { img.onload = resolve; img.onerror = resolve; });
+    }));
+  }
+  async function downloadPdf(data, filename) {
+    const width = receiptWidthMm(data);
+    const JsPDF = window.jspdf && window.jspdf.jsPDF;
+    if (!window.htmlToImage || !window.htmlToImage.toCanvas || !JsPDF) {
+      toast("Pustaka PDF belum termuat. Membuka dialog cetak sebagai alternatif.");
+      await printData(data);
+      return;
+    }
+    const holder = document.createElement("div");
+    holder.style.cssText = `position:fixed;left:-10000px;top:0;width:${width}mm;background:#fff;z-index:-1;overflow:visible;`;
+    holder.innerHTML = buildReceiptHTML({...data, settings:data.settings || state.settings});
+    document.body.append(holder);
+    try {
+      const node = holder.querySelector(".receipt");
+      await waitForReceiptAssets(node);
+      const canvas = await window.htmlToImage.toCanvas(node, {
+        backgroundColor: "#ffffff",
+        pixelRatio: number(window.NOTA_CONFIG.PDF_PIXEL_RATIO) || 4,
+        cacheBust: true
+      });
+      if (!canvas.width || !canvas.height) throw new Error("Ukuran gambar nota tidak terbaca.");
+      const height = Math.max(40, canvas.height / canvas.width * width);
+      const pdf = new JsPDF({orientation:"portrait", unit:"mm", format:[width, height], compress:true, precision:16});
+      const imageData = canvas.toDataURL("image/png");
+      pdf.addImage(imageData, "PNG", 0, 0, width, height, undefined, "FAST");
+      pdf.save(`${safeFileName(filename || data.nomor_nota)}.pdf`);
+      toast(`PDF berhasil dibuat: ${width} × ${height.toFixed(0)} mm.`);
+    } catch (error) {
+      console.error("PDF export error:", error);
+      toast(`Gagal membuat PDF: ${error.message || "Kesalahan tidak diketahui"}`);
+    } finally {
+      holder.remove();
+    }
+  }
+  async function printData(data) {
+    const width = receiptWidthMm(data);
+    const printArea = $("printArea");
+    printArea.innerHTML = buildReceiptHTML({...data, settings:data.settings || state.settings});
+    printArea.style.cssText = `display:block;position:fixed;left:-10000px;top:0;visibility:hidden;width:${width}mm;background:#fff;`;
+    const node = printArea.querySelector(".receipt");
+    await waitForReceiptAssets(node);
+    const rect = node.getBoundingClientRect();
+    const contentHeightMm = rect.height * 25.4 / 96;
+    const pageHeightMm = Math.max(60, Math.ceil(contentHeightMm + 2));
+    let pageStyle = $("dynamicPrintPageStyle");
+    if (!pageStyle) {
+      pageStyle = document.createElement("style");
+      pageStyle.id = "dynamicPrintPageStyle";
+      document.head.append(pageStyle);
+    }
+    pageStyle.textContent = `@page { size: ${width}mm ${pageHeightMm}mm; margin: 0; }`;
+    printArea.removeAttribute("style");
+    printArea.style.setProperty("--paper-width", `${width}mm`);
+    const cleanup = () => {
+      printArea.innerHTML = "";
+      printArea.removeAttribute("style");
+      pageStyle.textContent = "@page { size: auto; margin: 0; }";
+    };
+    window.addEventListener("afterprint", cleanup, {once:true});
     window.print();
   }
 
@@ -595,8 +798,8 @@
     $("pageEyebrow").textContent = titles[page][0]; $("pageTitle").textContent = titles[page][1];
     if (page === "create" && !state.reservation && !state.editingTx) newReservation();
     if (page === "identity") loadIdentityForm();
-    if (page === "history") renderHistory();
-    if (page === "dashboard") renderDashboard();
+    if (page === "history") { renderHistory(); scheduleAutoSync(); }
+    if (page === "dashboard") { renderDashboard(); scheduleAutoSync(); }
     window.scrollTo({top:0, behavior:"smooth"});
   }
   function bindEvents() {
@@ -608,7 +811,7 @@
     ["customer","phone","address","cashier","discount","extra","tax","paid","paymentMethod","notes","customWidth"].forEach(id => $(id).addEventListener("input", renderForm));
     $("categorySelect").addEventListener("change", renderForm);
     $("printBtn").addEventListener("click", () => printData(state.savedTx || currentFormData()));
-    $("pdfBtn").addEventListener("click", () => printData(state.savedTx || currentFormData()));
+    $("pdfBtn").addEventListener("click", () => { const data = state.savedTx || currentFormData(); downloadPdf(data, data.nomor_nota); });
     $("jpgBtn").addEventListener("click", () => { const data = state.savedTx || currentFormData(); downloadJpg(data, data.nomor_nota); });
     $("saveIdentityBtn").addEventListener("click", saveIdentity);
     $("logoUpload").addEventListener("change", async event => { try { state.settings.logoData = await fileToCompressedData(event.target.files[0], 480, 480, .76); updateIdentityPreview(); } catch(e) { showMessage("identityMessage", e.message, "error"); } event.target.value=""; });
@@ -616,6 +819,16 @@
     $("signatureUpload").addEventListener("change", async event => { try { state.settings.signatureData = await fileToCompressedData(event.target.files[0], 700, 220, .78); switchSignatureTab("upload"); updateIdentityPreview(); } catch(e) { showMessage("identityMessage", e.message, "error"); } event.target.value=""; });
     $("removeSignatureBtn").addEventListener("click", () => { state.settings.signatureData=""; state.signatureHasInk=false; updateIdentityPreview(); });
     document.querySelectorAll("[data-sign-tab]").forEach(btn => btn.addEventListener("click", () => switchSignatureTab(btn.dataset.signTab)));
+    const syncNowBtn = $("syncNowBtn");
+    if (syncNowBtn) syncNowBtn.addEventListener("click", async () => {
+      if (state.mode !== "cloud" || !state.bridgeReady) {
+        await attemptAutoReconnect();
+        if (state.mode === "cloud" && state.bridgeReady) toast("Koneksi pulih dan riwayat berhasil disinkronkan.");
+        else toast("Belum berhasil terhubung. Aplikasi akan mencoba lagi otomatis.");
+        return;
+      }
+      refreshTransactions().then(() => toast("Riwayat berhasil disinkronkan.")).catch(error => toast(`Sinkronisasi gagal: ${error.message}`));
+    });
     $("historySearch").addEventListener("input", renderHistory); $("historyCategory").addEventListener("change", renderHistory); $("historyStatus").addEventListener("change", renderHistory);
     document.body.addEventListener("click", event => {
       const edit = event.target.closest("[data-edit-tx]"); if (edit) { editTransaction(edit.dataset.editTx); return; }
@@ -625,6 +838,7 @@
     });
     $("modalEditBtn").addEventListener("click", () => { if (state.activeModalTx) editTransaction(state.activeModalTx.transaction_id); });
     $("modalPrintBtn").addEventListener("click", () => { if (state.activeModalTx) printData({...state.activeModalTx, settings:state.settings}); });
+    $("modalPdfBtn").addEventListener("click", () => { if (state.activeModalTx) downloadPdf({...state.activeModalTx, settings:state.settings}, state.activeModalTx.nomor_nota); });
     $("modalJpgBtn").addEventListener("click", () => { if (state.activeModalTx) downloadJpg({...state.activeModalTx, settings:state.settings}, state.activeModalTx.nomor_nota); });
     document.addEventListener("keydown", event => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase()==="k") { event.preventDefault(); navigate("history"); $("historySearch").focus(); } if (event.key==="Escape") closeModal(); });
   }
@@ -639,6 +853,12 @@
     state.items = [{name:"",qty:1,price:0}]; rebuildItems();
     renderDashboard(); renderHistory(); renderForm();
     await newReservation();
-    setInterval(() => { updateTodayLabel(); if (!state.savedTx) renderForm(); }, 30000);
+    window.addEventListener("focus", scheduleAutoSync);
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") scheduleAutoSync(); });
+    setInterval(() => {
+      updateTodayLabel();
+      if (!state.savedTx) renderForm();
+      scheduleAutoSync();
+    }, 30000);
   });
 })();

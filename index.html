@@ -5,11 +5,12 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#101b2d">
   <meta name="description" content="Aplikasi nota digital untuk membuat, menyimpan, dan mencari transaksi usaha.">
-  <title>Nota Digital — Workspace Transaksi v3.1</title>
-  <link rel="stylesheet" href="style.css?v=3.1.0">
+  <title>Nota Digital — Workspace Transaksi v3.3</title>
+  <link rel="stylesheet" href="style.css?v=3.3.1">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/html-to-image/1.11.11/html-to-image.min.js" defer></script>
-  <script src="config.js?v=3.1.0"></script>
-  <script src="app.js?v=3.1.0" defer></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.2/jspdf.umd.min.js" defer></script>
+  <script src="config.js?v=3.3.0"></script>
+  <script src="app.js?v=3.3.1" defer></script>
 </head>
 <body>
   <aside class="sidebar">
@@ -29,7 +30,7 @@
         <span class="storage-dot" id="storageDot"></span>
         <div><strong id="storageLabel">Menyiapkan aplikasi</strong><small id="storageSub">Memeriksa penyimpanan</small></div>
       </div>
-      <div class="sidebar-foot">NOTA DIGITAL <span>v3.1</span></div>
+      <div class="sidebar-foot">NOTA DIGITAL <span>v3.3</span></div>
     </div>
   </aside>
 
@@ -135,10 +136,10 @@
             <div id="receiptPreview" class="receipt-stage"></div>
             <div class="preview-tools">
               <button class="btn btn-outline" id="printBtn">Cetak</button>
-              <button class="btn btn-outline" id="pdfBtn">Simpan PDF</button>
+              <button class="btn btn-outline" id="pdfBtn">Unduh PDF</button>
               <button class="btn btn-dark" id="jpgBtn">Unduh JPG</button>
             </div>
-            <p class="preview-tip">Untuk PDF, pilih “Save as PDF” pada dialog cetak browser. Pastikan ukuran kertas printer sudah sesuai.</p>
+            <p class="preview-tip">PDF diunduh langsung dengan lebar kertas sesuai pilihan dan tinggi otomatis mengikuti isi nota. Tombol Cetak digunakan untuk printer thermal.</p>
           </div>
         </aside>
       </div>
@@ -192,8 +193,9 @@
           <div class="search-box"><span>⌕</span><input id="historySearch" type="search" placeholder="Cari teks apa saja…" autocomplete="off"><kbd>⌘ K</kbd></div>
           <select id="historyCategory" aria-label="Filter kategori"><option value="">Semua kategori</option><option>Belanja & Kebutuhan Rumah</option><option>Makanan & Minuman</option><option>Perdagangan</option><option>Jasa & Layanan</option><option>Pendidikan</option><option>Transportasi</option><option>Kesehatan</option><option>Lainnya</option></select>
           <select id="historyStatus" aria-label="Filter status"><option value="">Semua status</option><option>Lunas</option><option>Dibayar Sebagian</option><option>Belum Dibayar</option></select>
+          <button id="syncNowBtn" class="btn btn-outline sync-btn" type="button">↻ Sinkronkan</button>
         </div>
-        <div class="history-meta"><span id="historyCount">0 transaksi</span><span>Pencarian mencakup seluruh teks nota</span></div>
+        <div class="history-meta"><span id="historyCount">0 transaksi</span><span id="syncStatusText">Sinkronisasi otomatis aktif</span></div>
         <div id="historyResults" class="table-wrap"><div class="empty-state"><span class="empty-icon">⌕</span><strong>Belum ada riwayat nota</strong><p>Transaksi yang sudah disimpan akan muncul di sini.</p></div></div>
       </div>
     </section>
@@ -201,7 +203,7 @@
 
   <div id="detailModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
     <div class="modal-backdrop" data-close-modal></div>
-    <div class="modal-card"><div class="modal-head"><div><div class="eyebrow">DETAIL TRANSAKSI</div><h3 id="modalTitle">Nota</h3></div><button class="modal-close" data-close-modal aria-label="Tutup">×</button></div><div id="modalReceipt" class="modal-receipt"></div><div class="modal-actions"><button id="modalEditBtn" class="btn btn-primary">Edit nota</button><button id="modalPrintBtn" class="btn btn-outline">Cetak nota</button><button id="modalJpgBtn" class="btn btn-dark">Unduh JPG</button></div></div>
+    <div class="modal-card"><div class="modal-head"><div><div class="eyebrow">DETAIL TRANSAKSI</div><h3 id="modalTitle">Nota</h3></div><button class="modal-close" data-close-modal aria-label="Tutup">×</button></div><div id="modalReceipt" class="modal-receipt"></div><div class="modal-actions"><button id="modalEditBtn" class="btn btn-primary">Edit nota</button><button id="modalPrintBtn" class="btn btn-outline">Cetak nota</button><button id="modalPdfBtn" class="btn btn-outline">Unduh PDF</button><button id="modalJpgBtn" class="btn btn-dark">Unduh JPG</button></div></div>
   </div>
   <div id="printArea" aria-hidden="true"></div>
   <div id="toast" class="toast" aria-live="polite"></div>
