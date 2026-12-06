@@ -15,7 +15,7 @@
   ];
   const state = {
     mode: "local", bridgeReady: false, bridgeOrigin: "", bridgeFailure: "",
-    bridgeApiVersion: 0, iframeLoaded: false,
+    bridgeApiVersion: 0, iframeLoaded: false, bridgePort: null, bridgeNonce: "",
     pending: new Map(), requestSeq: 0, reservation: null, savedTx: null,
     items: [], transactions: [], settings: {...DEFAULT_SETTINGS}, editingTx: null,
     signatureMode: "draw", signatureHasInk: false, activeModalTx: null
@@ -80,64 +80,69 @@
       return host === "script.google.com" || host === "googleusercontent.com" || host.endsWith(".googleusercontent.com");
     } catch (_) { return false; }
   }
+  function makeNonce() {
+    const bytes = new Uint8Array(24);
+    if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(bytes);
+    else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    return Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+  }
+  function resolveBridgeResponse(data) {
+    if (!data || data.channel !== "NOTA_DIGITAL" || data.version !== 1 || data.type !== "RESPONSE" || typeof data.id !== "string") return;
+    const pending = state.pending.get(data.id);
+    if (!pending) return;
+    clearTimeout(pending.timeout); state.pending.delete(data.id);
+    data.ok ? pending.resolve(data.data) : pending.reject(new Error(data.error || "Permintaan ke server gagal."));
+  }
   function bridgeCall(action, payload={}) {
     return new Promise((resolve, reject) => {
-      if (!state.bridgeReady) return reject(new Error("Bridge Google Apps Script belum siap."));
+      if (!state.bridgeReady || !state.bridgePort) return reject(new Error("Kanal aman Bridge Google Apps Script belum siap."));
       const id = `req-${++state.requestSeq}-${Date.now()}`;
       const timeout = setTimeout(() => {
         state.pending.delete(id);
-        reject(new Error(`Server tidak membalas operasi ${action}. Periksa versi backend Apps Script.`));
-      }, window.NOTA_CONFIG?.BRIDGE_TIMEOUT_MS || 15000);
+        reject(new Error(`Server tidak membalas operasi ${action}. Periksa eksekusi Apps Script dan akses Spreadsheet.`));
+      }, window.NOTA_CONFIG?.BRIDGE_TIMEOUT_MS || 20000);
       state.pending.set(id, {resolve, reject, timeout});
       try {
-        $("gasBridge").contentWindow.postMessage(
-          {channel:"NOTA_DIGITAL", version:1, type:"REQUEST", id, action, payload},
-          state.bridgeOrigin || "*"
-        );
+        state.bridgePort.postMessage({channel:"NOTA_DIGITAL", version:1, type:"REQUEST", id, action, payload});
       } catch (error) {
         clearTimeout(timeout); state.pending.delete(id); reject(error);
       }
     });
   }
   window.addEventListener("message", event => {
-    if (event.source !== $("gasBridge")?.contentWindow) return;
+    // Apps Script HTML Service menempatkan HTML pengguna di frame bertingkat.
+    // Karena itu event.source tidak dibandingkan dengan iframe.contentWindow.
+    // Nonce acak per sesi dan origin Google yang tervalidasi menjadi pengaman handshake.
     if (!trustedBridgeOrigin(event.origin)) return;
     const data = event.data;
-    if (!data || data.channel !== "NOTA_DIGITAL" || data.version !== 1) return;
-    if (data.type === "ORIGIN_MISMATCH") {
-      state.bridgeFailure = `Origin website tidak cocok. Code.gs mengizinkan ${data.expectedOrigin}, sedangkan website dibuka dari ${data.actualOrigin}.`;
-      return;
+    if (!data || data.channel !== "NOTA_DIGITAL" || data.version !== 1 || data.type !== "READY") return;
+    if (data.nonce !== state.bridgeNonce || !event.ports || !event.ports[0]) return;
+    if (state.bridgePort) {
+      try { state.bridgePort.close(); } catch (_) {}
     }
-    if (data.type === "CONFIG_ERROR") {
-      state.bridgeFailure = data.message || "Konfigurasi Bridge di Apps Script belum lengkap.";
-      return;
-    }
-    if (data.type === "READY") {
-      state.bridgeReady = true;
-      state.bridgeOrigin = event.origin;
-      state.bridgeApiVersion = Number(data.apiVersion) || 0;
-      return;
-    }
-    if (data.type !== "RESPONSE" || typeof data.id !== "string") return;
-    const pending = state.pending.get(data.id);
-    if (!pending) return;
-    clearTimeout(pending.timeout); state.pending.delete(data.id);
-    data.ok ? pending.resolve(data.data) : pending.reject(new Error(data.error || "Permintaan ke server gagal."));
+    state.bridgePort = event.ports[0];
+    state.bridgePort.onmessage = messageEvent => resolveBridgeResponse(messageEvent.data);
+    state.bridgePort.onmessageerror = () => {
+      state.bridgeFailure = "Kanal komunikasi Bridge terputus. Muat ulang aplikasi.";
+    };
+    if (state.bridgePort.start) state.bridgePort.start();
+    state.bridgeOrigin = event.origin;
+    state.bridgeApiVersion = Number(data.apiVersion) || 0;
+    state.bridgeReady = true;
   });
 
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   async function waitForBridge() {
-    const frame = $("gasBridge");
     const started = Date.now();
-    while (!state.bridgeReady && Date.now() - started < 16000) {
+    const timeoutMs = 20000;
+    while (!state.bridgeReady && Date.now() - started < timeoutMs) {
       if (state.bridgeFailure) throw new Error(state.bridgeFailure);
-      try {
-        frame.contentWindow.postMessage({channel:"NOTA_DIGITAL", version:1, type:"HELLO"}, "*");
-      } catch (_) {}
-      await delay(350);
+      await delay(200);
     }
     if (state.bridgeFailure) throw new Error(state.bridgeFailure);
-    if (!state.bridgeReady) throw new Error("Bridge tidak merespons setelah 16 detik. Periksa akses deployment Web App dan pastikan backend Code.gs versi 3 sudah di-deploy.");
+    if (!state.bridgeReady) {
+      throw new Error("Kanal Bridge belum terbentuk setelah 20 detik. Periksa deployment Web App, ALLOWED_ORIGIN, dan apakah halaman /exec dapat dimuat di dalam frame.");
+    }
   }
 
   async function initStorage() {
@@ -150,17 +155,24 @@
     }
     const frame = $("gasBridge");
     state.bridgeReady = false; state.bridgeOrigin = ""; state.bridgeFailure = ""; state.bridgeApiVersion = 0;
+    state.bridgeNonce = makeNonce();
+    if (state.bridgePort) { try { state.bridgePort.close(); } catch (_) {} state.bridgePort = null; }
     const loadPromise = new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("Halaman Web App Apps Script tidak selesai dimuat. Pastikan URL /exec benar dan deployment dapat diakses.")), 15000);
+      const timer = setTimeout(() => reject(new Error("Halaman Web App tidak selesai dimuat dalam 20 detik. Pastikan URL /exec aktif dan deployment dapat diakses.")), 20000);
       frame.addEventListener("load", () => { clearTimeout(timer); state.iframeLoaded = true; resolve(); }, {once:true});
     });
-    frame.src = window.NOTA_CONFIG.APPS_SCRIPT_URL;
+    const bridgeUrl = new URL(window.NOTA_CONFIG.APPS_SCRIPT_URL);
+    bridgeUrl.searchParams.set("bridgeNonce", state.bridgeNonce);
+    frame.src = bridgeUrl.toString();
     try {
       await loadPromise;
       await waitForBridge();
+      if (state.bridgeApiVersion !== Number(window.NOTA_CONFIG?.API_VERSION || 3)) {
+        throw new Error(`Versi Bridge tidak cocok. Frontend meminta API ${window.NOTA_CONFIG?.API_VERSION || 3}, server menjawab API ${state.bridgeApiVersion || "tidak diketahui"}.`);
+      }
       const health = await bridgeCall("ping");
       if (!health || Number(health.apiVersion) !== 3) {
-        throw new Error("Backend Apps Script masih versi lama atau belum diperbarui. Ganti seluruh Code.gs dengan file v3 dari ZIP, jalankan setupNotaDigital(), lalu Deploy sebagai New version.");
+        throw new Error("Backend Apps Script belum menggunakan API v3. Ganti seluruh Code.gs dengan file v3.1 dan deploy sebagai New version.");
       }
       const [settings, transactions] = await Promise.all([
         bridgeCall("getSettings"),
@@ -174,6 +186,7 @@
     } catch (error) {
       state.mode = "local";
       state.bridgeReady = false;
+      if (state.bridgePort) { try { state.bridgePort.close(); } catch (_) {} state.bridgePort = null; }
       setStorageStatus("Mode lokal sementara", "Backend belum terhubung", false);
       const url = escapeHtml(window.NOTA_CONFIG.APPS_SCRIPT_URL);
       setNotice(`<strong>Google Sheets belum terhubung.</strong> ${escapeHtml(error.message)} <br><a href="${url}" target="_blank" rel="noopener">Buka URL Web App untuk memeriksa halaman Bridge</a>. Setelah memperbaiki Apps Script, muat ulang halaman dengan Ctrl + Shift + R.`);
